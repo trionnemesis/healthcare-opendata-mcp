@@ -80,3 +80,49 @@ class TestQueryRows:
         result = await repo.query_rows("pcc-tender-mohw", limit=200)
         assert len(result.rows) == 3
         assert result.truncated is False
+
+
+class TestResourceGuards:
+    """記憶體放大防護 — 第 4 道護欄(SQLITE_LIMIT_LENGTH + 累計位元組預算)。
+
+    回歸對象:authorizer 的 SQLITE_FUNCTION 分支只拒 load_extension,
+    progress handler 又以 VM 步數計量,故 randomblob()/zeroblob() 這類
+    「少步數、巨額配置」的函式原本可讓單次 query_rows 要求數 GB 記憶體
+    (實測 400 列 x 10MB = 4GB),足以觸發容器 OOMKill。
+    """
+
+    async def test_randomblob_amplification_denied(self, repo):
+        with pytest.raises(QueryDeniedError):
+            await repo.query_rows(
+                "pcc-tender-mohw", columns=["randomblob(200000000) AS z"]
+            )
+
+    async def test_zeroblob_amplification_denied(self, repo):
+        with pytest.raises(QueryDeniedError):
+            await repo.query_rows(
+                "pcc-tender-mohw", columns=["zeroblob(100000000) AS z"]
+            )
+
+    async def test_hex_amplification_denied(self, repo):
+        # hex() 把 n bytes 放大成 2n;黑名單式防護會漏掉這種組合放大
+        with pytest.raises(QueryDeniedError):
+            await repo.query_rows(
+                "pcc-tender-mohw", columns=["hex(randomblob(50000000)) AS z"]
+            )
+
+    async def test_blob_within_limit_still_works(self, repo):
+        # 上限之下的 blob 不受影響:護欄只砍異常巨大的值,不改變正常行為
+        result = await repo.query_rows(
+            "pcc-tender-mohw", columns=["length(randomblob(1000)) AS n"], limit=1
+        )
+        assert result.rows[0][0] == 1000
+
+    async def test_normal_aggregation_unaffected(self, repo):
+        # 既有聚合查詢行為不變(與 TestQueryRows 同一組期望值)
+        result = await repo.query_rows(
+            "pcc-tender-mohw",
+            columns=["agency", "SUM(CAST(award_price AS INTEGER)) AS total"],
+            group_by=["agency"],
+            order_by="total DESC",
+        )
+        assert result.rows[0] == ("衛生福利部疾病管制署", 300)
