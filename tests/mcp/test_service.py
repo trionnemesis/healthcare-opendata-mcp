@@ -156,6 +156,33 @@ class TestQueryRows:
         with pytest.raises(ValueError):
             await service.query_rows("nope")
 
+    # SQL 片段長度上限(CWE-20/CWE-400)。其餘工具的字串參數早有 _check_len,
+    # query_rows 的片段先前是唯一缺口:片段會進 query_guard 的正規表達式掃描
+    # 與組出的 SQL 文字,不限長時單次呼叫即可送進 MB 級字串。
+    async def test_oversized_where_rejected(self, service):
+        with pytest.raises(ValueError, match="too long"):
+            await service.query_rows("pcc-tender-mohw", where="1=1 OR " + "a" * 5000)
+
+    async def test_oversized_order_by_rejected(self, service):
+        with pytest.raises(ValueError, match="too long"):
+            await service.query_rows("pcc-tender-mohw", order_by="a" * 5000)
+
+    async def test_oversized_column_rejected(self, service):
+        with pytest.raises(ValueError, match="too long"):
+            await service.query_rows("pcc-tender-mohw", columns=["a" * 5000])
+
+    async def test_oversized_group_by_rejected(self, service):
+        with pytest.raises(ValueError, match="too long"):
+            await service.query_rows("pcc-tender-mohw", group_by=["a" * 5000])
+
+    async def test_normal_length_fragments_still_accepted(self, service):
+        """上限不得影響任何合理長度的查詢。"""
+        result = await service.query_rows(
+            "pcc-tender-mohw", where="agency = '衛生福利部疾病管制署'"
+        )
+        assert len(result["rows"]) == 1
+        assert "衛生福利部疾病管制署" in result["rows"][0]
+
 
 class TestRecords:
     async def test_search_records(self, service):
