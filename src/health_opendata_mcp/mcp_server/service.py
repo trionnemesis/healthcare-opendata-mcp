@@ -39,6 +39,12 @@ class QueryService:
     # CWE-400)。上限遠大於任何真實案號/關鍵字,不影響正常查詢。
     _MAX_KEYWORD_LEN = 200
     _MAX_IDENT_LEN = 200
+    # query_rows 的 SQL 片段(where/order_by/columns/group_by)本來不受上述
+    # 上限約束,是這套控制中唯一的缺口:片段會進到 query_guard 的正規表達式
+    # 掃描與組出的 SQL 文字,不限長時單次呼叫即可送進 MB 級字串。片段合理
+    # 長度遠低於此(2000 字元足夠任何聚合查詢);executor 的 SQLITE_LIMIT_SQL_LENGTH
+    # 為同一風險的第二層兜底。
+    _MAX_FRAGMENT_LEN = 2000
 
     @classmethod
     def _check_len(cls, value: str, *, name: str, max_len: int) -> str:
@@ -124,6 +130,15 @@ class QueryService:
         order_by: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> dict[str, Any]:
+        self._check_len(dataset_id, name="dataset_id", max_len=self._MAX_IDENT_LEN)
+        for name, fragment in (("where", where), ("order_by", order_by)):
+            if fragment is not None:
+                self._check_len(
+                    fragment, name=name, max_len=self._MAX_FRAGMENT_LEN
+                )
+        for name, items in (("columns", columns), ("group_by", group_by)):
+            for item in items or ():
+                self._check_len(item, name=name, max_len=self._MAX_FRAGMENT_LEN)
         try:
             result = await self._repo.query_rows(
                 dataset_id,
